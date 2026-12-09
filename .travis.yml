@@ -1,0 +1,56 @@
+# Integración continua de FinTrack en Travis CI.
+# Ejecuta las mismas verificaciones que el Jenkinsfile: pruebas, compilación,
+# construcción de imágenes Docker y pruebas de integración en un entorno aislado.
+# La aplicación vive en la subcarpeta fintrack-integracion-continua/.
+
+os: linux
+dist: jammy
+language: node_js
+node_js:
+  - "22"
+
+services:
+  - docker
+
+# Se evalúan la rama principal y las ramas de trabajo ci/*.
+branches:
+  only:
+    - main
+    - /^ci\/.*$/
+
+env:
+  global:
+    - COMPOSE_VERSION=v5.7.0
+
+before_install:
+  - docker --version
+  # Si la imagen de Travis no trae el plugin "docker compose", se instala el binario oficial.
+  - |
+    if ! docker compose version >/dev/null 2>&1; then
+      mkdir -p "$HOME/.docker/cli-plugins"
+      curl -fsSL "https://github.com/docker/compose/releases/download/${COMPOSE_VERSION}/docker-compose-linux-$(uname -m)" -o "$HOME/.docker/cli-plugins/docker-compose"
+      chmod +x "$HOME/.docker/cli-plugins/docker-compose"
+    fi
+  - docker compose version
+  - node --version
+  - npm --version
+
+install:
+  - (cd fintrack-integracion-continua/backend && npm ci)
+  - (cd fintrack-integracion-continua/frontend && npm ci)
+
+script:
+  - (cd fintrack-integracion-continua/backend && npm run test:ci)
+  - (cd fintrack-integracion-continua/backend && npm run build)
+  - (cd fintrack-integracion-continua/frontend && npm run build)
+  - cd fintrack-integracion-continua
+  - export CI_PROJECT="fintrack-travis-${TRAVIS_BUILD_NUMBER}"
+  - docker compose -p "$CI_PROJECT" -f compose.ci.yaml config -q
+  - docker compose -p "$CI_PROJECT" -f compose.ci.yaml build
+  - sh scripts/integration-test.sh
+
+# Limpieza del entorno temporal, incluso si una etapa falla.
+after_script:
+  - cd fintrack-integracion-continua
+  - docker compose -p "fintrack-travis-${TRAVIS_BUILD_NUMBER}" -f compose.ci.yaml logs --no-color || true
+  - docker compose -p "fintrack-travis-${TRAVIS_BUILD_NUMBER}" -f compose.ci.yaml down -v --remove-orphans --rmi local || true
